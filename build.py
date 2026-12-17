@@ -9,7 +9,7 @@ from guides import GUIDES
 
 SITE = 'ConvertHive'
 TAGLINE = 'Free online file converter that never uploads your files'
-SITE_URL = (sys.argv[1] if len(sys.argv) > 1 else os.environ.get('SITE_URL', 'https://YOUR-USERNAME.github.io/')).rstrip('/')
+SITE_URL = (sys.argv[1] if len(sys.argv) > 1 else os.environ.get('SITE_URL', 'https://YOUR-USERNAME.github.io/converthive')).rstrip('/')
 BASE = urlparse(SITE_URL).path.rstrip('/')
 TODAY = '2026-12-11'
 TODAY_H = 'December 11, 2026'
