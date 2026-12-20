@@ -3,7 +3,19 @@
 Free, privacy-first online file converter: **74 tools** (images, PDF, documents, data, audio/video, utilities).
 Every conversion runs **in the visitor's browser**; files are never uploaded. It is a static site, so GitHub Pages hosts it for free.
 
-## Deploy on GitHub Pages (2 minutes)
+## Settings: Analytics, AdSense and the feedback form
+
+Open `site_config.py` and fill in the three values, then commit and push (the GitHub Action rebuilds the site):
+
+| Setting | Where to get it | Effect |
+|---|---|---|
+| `GA_ID` | Google Analytics > Admin > Data streams > Measurement ID (`G-XXXXXXXXXX`) | Loads Google Analytics, only after the visitor accepts analytics cookies |
+| `ADSENSE_ID` | AdSense > Account > Settings (`ca-pub-…`) | Adds the AdSense verification tag, `ads.txt`, and loads ads only after the visitor accepts advertising cookies |
+| `FEEDBACK_KEY` | web3forms.com: enter your email, the access key is emailed to you | Feedback form emails you; your address is never in the website |
+
+Leave a value empty to switch that feature off. `ENABLE_APPLY` (default `False`) switches the separate "Application photos & documents" section on or off.
+
+## Deploy on GitHub Pages
 
 1. Create a GitHub repo (e.g. `converthive`) and push this folder to the `main` branch.
 2. Repo → **Settings → Pages → Build and deployment → Source: GitHub Actions**.

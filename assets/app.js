@@ -319,6 +319,51 @@ function toXml(name, v, ind, pad) {
   return `${sp}<${tag}${attrs}>${text}${nl}${inner}${sp}</${tag}>${nl}`;
 }
 
+
+/* ---------- JPEG size / DPI utilities (exact-size tools) ---------- */
+function jpegSetDpi(u8, dpi) {
+  if (!dpi) return u8;
+  if (u8[2] === 0xFF && u8[3] === 0xE0 && u8[6] === 0x4A && u8[7] === 0x46) {
+    const o = new Uint8Array(u8);
+    o[13] = 1; o[14] = dpi >> 8; o[15] = dpi & 255; o[16] = dpi >> 8; o[17] = dpi & 255;
+    return o;
+  }
+  const hdr = [0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, dpi >> 8, dpi & 255, dpi >> 8, dpi & 255, 0, 0];
+  const o = new Uint8Array(u8.length + 18);
+  o[0] = 0xFF; o[1] = 0xD8; o.set(hdr, 2); o.set(u8.subarray(2), 20);
+  return o;
+}
+function jpegPad(u8, minBytes) {
+  if (!minBytes || u8.length >= minBytes) return { data: u8, padded: false };
+  let at = 2;
+  if (u8[2] === 0xFF && u8[3] === 0xE0) at = 4 + ((u8[4] << 8) | u8[5]);
+  let need = minBytes - u8.length; const parts = [];
+  while (need > 0) {
+    const data = Math.min(65533, Math.max(0, need - 4));
+    const seg = new Uint8Array(4 + data); seg[0] = 0xFF; seg[1] = 0xFE; seg[2] = (data + 2) >> 8; seg[3] = (data + 2) & 255;
+    parts.push(seg); need -= seg.length;
+  }
+  const total = u8.length + parts.reduce((a, b) => a + b.length, 0);
+  const o = new Uint8Array(total); o.set(u8.subarray(0, at), 0);
+  let k = at; parts.forEach(p => { o.set(p, k); k += p.length; });
+  o.set(u8.subarray(at), k);
+  return { data: o, padded: true };
+}
+/* Best-quality JPEG that fits under maxB; pads up to minB; sets DPI. Returns {data, padded} or null if it cannot fit. */
+async function jpegFit(canvas, { maxB, minB, dpi }) {
+  const enc = async q => new Uint8Array(await (await encodeCanvas(canvas, 'image/jpeg', q)).arrayBuffer());
+  const lim = maxB ? maxB - 24 : Infinity;
+  let u = await enc(0.95);
+  if (u.length > lim) {
+    let lo = 0.01, hi = 0.95, best = null;
+    for (let i = 0; i < 10; i++) { const q = (lo + hi) / 2; const t = await enc(q); if (t.length <= lim) { best = t; lo = q; } else hi = q; }
+    if (!best) { const t = await enc(0.01); if (t.length <= lim) best = t; }
+    u = best;
+  }
+  if (!u) return null;
+  return jpegPad(jpegSetDpi(u, dpi), minB);
+}
+
 /* ================= HANDLERS ================= */
 const H = {};
 
@@ -464,6 +509,31 @@ H.img2pdf = async (items, o, ctx) => {
   return [{ blob: new Blob([bytes], { type: 'application/pdf' }), name: (items.length === 1 ? baseName(items[0].name) : 'images') + '.pdf' }];
 };
 
+
+H.imgtarget = async (it, o, ctx) => {
+  const L = await loadImage(it.file);
+  try {
+    const maxB = Math.round((+o.targetKB || 0) * 1024), minB = Math.round((+o.minKB || 0) * 1024);
+    if (!maxB) throw new Error('Enter the maximum file size in KB first.');
+    if (minB && minB > maxB) throw new Error('The minimum size cannot be larger than the maximum size.');
+    let [W, Hh] = fit(L.w, L.h, +o.maxw || 0, 0);
+    let c = drawCanvas(L.img, W, Hh, '#ffffff'), r = null, tries = 0;
+    while (!(r = await jpegFit(c, { maxB, minB, dpi: +o.dpi || 0 })) && tries < 16) {
+      tries++; W *= 0.85; Hh *= 0.85; c = drawCanvas(L.img, W, Hh, '#ffffff'); ctx.progress(Math.min(0.9, tries / 16));
+    }
+    if (!r) throw new Error(`This image cannot be made smaller than ${fmtBytes(maxB)} without becoming unreadable.`);
+    if (tries) ctx.note(`To fit under the limit the image had to be scaled down to ${c.width} × ${c.height} px.`);
+    if (r.padded) ctx.note(`The file was smaller than your ${fmtBytes(minB)} minimum, so harmless invisible padding was added to reach it. The picture is unchanged.`);
+    ctx.note(`Result: ${fmtBytes(r.data.length)} (limit ${fmtBytes(maxB)}${minB ? ', minimum ' + fmtBytes(minB) : ''}).`);
+    return [{ blob: new Blob([r.data], { type: 'image/jpeg' }), name: `${baseName(it.name)}-${o.targetKB}kb.jpg` }];
+  } finally { URL.revokeObjectURL(L.url); }
+};
+H.pdfsize = async (it, o, ctx) => {
+  const kb = (+o.size || 0) * (o.unit === 'MB' ? 1024 : 1);
+  if (!kb) throw new Error('Enter the maximum size first.');
+  return H.pdfcompress(it, { ...o, targetKB: kb }, ctx);
+};
+
 /* --- PDF --- */
 H.pdfmerge = async (items, o, ctx) => {
   await lib('pdflib');
@@ -550,42 +620,182 @@ H.pdf2img = async (it, o, ctx) => {
   }
   return out;
 };
+/* Quality-preserving PDF compression: text and vector graphics are never touched; only embedded
+   bitmap images are re-encoded (and only when that makes them clearly smaller). */
+async function inflateBytes(u8) {
+  const ds = new DecompressionStream('deflate');
+  const w = ds.writable.getWriter(); w.write(u8); w.close();
+  return new Uint8Array(await new Response(ds.readable).arrayBuffer());
+}
+function unPredict(d, cols, colors, pred) {
+  if (pred < 10) return d;
+  const bpp = colors, rowLen = cols * colors, rows = Math.floor(d.length / (rowLen + 1));
+  const out = new Uint8Array(rows * rowLen);
+  for (let r = 0; r < rows; r++) {
+    const f = d[r * (rowLen + 1)], si = r * (rowLen + 1) + 1, di = r * rowLen;
+    for (let i = 0; i < rowLen; i++) {
+      const x = d[si + i];
+      const a = i >= bpp ? out[di + i - bpp] : 0;
+      const b = r ? out[di - rowLen + i] : 0;
+      const c = r && i >= bpp ? out[di - rowLen + i - bpp] : 0;
+      let v;
+      if (f === 0) v = x; else if (f === 1) v = x + a; else if (f === 2) v = x + b; else if (f === 3) v = x + ((a + b) >> 1);
+      else { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); v = x + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c); }
+      out[di + i] = v & 255;
+    }
+  }
+  return out;
+}
+async function pdfRecompressImages(file, prof, ctx, pctBase, pctSpan) {
+  const { PDFName, PDFDict, PDFArray, PDFRef, PDFRawStream, PDFNumber, PDFBool } = window.PDFLib;
+  const doc = await loadPdfLib(file), cx = doc.context;
+  const N = s => PDFName.of(s);
+  const nm = v => (v && v.toString) ? v.toString() : '';
+  const limits = new Map(), seen = new Set();
+  const walk = (res, longPts) => {
+    if (!res) return;
+    const xo = res.lookupMaybe(N('XObject'), PDFDict);
+    if (!xo) return;
+    for (const [, v] of xo.entries()) {
+      if (!(v instanceof PDFRef)) continue;
+      const o = cx.lookup(v);
+      if (!o || !o.dict) continue;
+      const st = nm(o.dict.get(N('Subtype')));
+      const key = v.toString();
+      if (st === '/Image') limits.set(key, Math.max(limits.get(key) || 0, longPts));
+      else if (st === '/Form' && !seen.has(key + ':' + Math.round(longPts))) {
+        seen.add(key + ':' + Math.round(longPts));
+        walk(o.dict.lookupMaybe(N('Resources'), PDFDict), longPts);
+      }
+    }
+  };
+  for (const pg of doc.getPages()) { const { width, height } = pg.getSize(); walk(pg.node.Resources(), Math.max(width, height)); }
+  const refs = [];
+  cx.enumerateIndirectObjects().forEach(([ref, o]) => { if (o && o.dict && nm(o.dict.get(N('Subtype'))) === '/Image') refs.push([ref, o]); });
+  let done = 0, changed = 0, saved = 0;
+  for (const [ref, o] of refs) {
+    ctx.progress(pctBase + pctSpan * (done++ / Math.max(1, refs.length)));
+    try {
+      const d = o.dict, g = n => d.get(N(n));
+      if (!(o instanceof PDFRawStream)) { console.warn('not raw stream', o && o.constructor && o.constructor.name); continue; }
+      if (g('ImageMask') instanceof PDFBool && g('ImageMask').asBoolean()) continue;
+      if (g('Mask') || g('Decode')) continue;
+      const w = g('Width') && g('Width').asNumber(), h = g('Height') && g('Height').asNumber();
+      const bpc = g('BitsPerComponent') ? g('BitsPerComponent').asNumber() : 8;
+      if (!w || !h || bpc !== 8) continue;
+      let cs = g('ColorSpace'), colors = 0;
+      if (cs instanceof PDFRef) cs = cx.lookup(cs);
+      if (cs instanceof PDFName) colors = nm(cs) === '/DeviceRGB' ? 3 : nm(cs) === '/DeviceGray' ? 1 : 0;
+      else if (cs instanceof PDFArray && nm(cs.lookup(0)) === '/ICCBased') {
+        const icc = cs.lookup(1); const n = icc && icc.dict && icc.dict.get(N('N')); colors = n ? n.asNumber() : 0;
+        if (colors !== 1 && colors !== 3) colors = 0;
+      }
+      if (!colors) continue;
+      let f = g('Filter'); if (f instanceof PDFRef) f = cx.lookup(f);
+      const fl = f instanceof PDFArray ? f.asArray().map(nm) : [nm(f)];
+      if (fl.length !== 1) continue;
+      const raw = o.getContents();
+      if (raw.length < 12 * 1024) continue; // tiny images are not worth touching
+      let src;
+      if (fl[0] === '/DCTDecode') {
+        src = await createImageBitmap(new Blob([raw], { type: 'image/jpeg' }));
+      } else if (fl[0] === '/FlateDecode') {
+        let parms = g('DecodeParms'); if (parms instanceof PDFArray) parms = parms.lookup(0);
+        if (parms instanceof PDFRef) parms = cx.lookup(parms);
+        const pred = parms instanceof PDFDict && parms.get(N('Predictor')) ? parms.get(N('Predictor')).asNumber() : 1;
+        const pc = parms instanceof PDFDict && parms.get(N('Colors')) ? parms.get(N('Colors')).asNumber() : colors;
+        const pcol = parms instanceof PDFDict && parms.get(N('Columns')) ? parms.get(N('Columns')).asNumber() : w;
+        if (pred !== 1 && pred < 10) continue;
+        if (pred >= 10 && (pc !== colors || pcol !== w)) continue;
+        let px = await inflateBytes(raw);
+        px = unPredict(px, w, colors, pred);
+        if (px.length < w * h * colors) continue;
+        const id = new ImageData(w, h);
+        for (let i = 0, j = 0, k = 0; i < w * h; i++, j += 4) {
+          if (colors === 3) { id.data[j] = px[k++]; id.data[j + 1] = px[k++]; id.data[j + 2] = px[k++]; } else { id.data[j] = id.data[j + 1] = id.data[j + 2] = px[k++]; }
+          id.data[j + 3] = 255;
+        }
+        src = await createImageBitmap(id);
+      } else continue;
+      const longPts = limits.get(ref.toString());
+      const cap = longPts ? (longPts / 72) * prof.dpi : Infinity;
+      const sc = Math.min(1, cap / Math.max(w, h));
+      const nw = Math.max(1, Math.round(w * sc)), nh = Math.max(1, Math.round(h * sc));
+      const c = document.createElement('canvas'); c.width = nw; c.height = nh;
+      const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, nw, nh); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, nw, nh);
+      if (src.close) src.close();
+      const blob = await toBlob(c, 'image/jpeg', prof.q); c.width = c.height = 0;
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      if (bytes.length > raw.length * 0.85) continue; // not clearly smaller: keep the original untouched
+      const nd = cx.obj({ Type: 'XObject', Subtype: 'Image', Width: nw, Height: nh, ColorSpace: 'DeviceRGB', BitsPerComponent: 8, Filter: 'DCTDecode', Length: bytes.length });
+      const sm = g('SMask'); if (sm) nd.set(N('SMask'), sm);
+      cx.assign(ref, PDFRawStream.of(nd, bytes));
+      changed++; saved += raw.length - bytes.length;
+      await tick();
+    } catch (err) { console.warn('PDF image skipped:', err && err.message); }
+  }
+  const out = await doc.save({ useObjectStreams: true, updateFieldAppearances: false });
+  return { bytes: out, changed, total: refs.length, saved };
+}
+const PDF_PROFILES = {
+  quality: { dpi: 220, q: .86 }, balanced: { dpi: 150, q: .76 }, small: { dpi: 110, q: .62 }
+};
 H.pdfcompress = async (it, o, ctx) => {
   await lib('pdflib');
   const orig = it.file.size;
-  if (o.level === 'light') {
+  const target = o.targetKB ? Math.round(+o.targetKB * 1024) : (+o.targetMB || 0) * 1048576;
+  if (target && orig <= target) return [{ blob: it.file, name: it.name, note: `Already ${fmtBytes(orig)}, which is under your limit, so no compression was needed.` }];
+  const keep = (bytes, name) => ({ blob: new Blob([bytes], { type: 'application/pdf' }), name: baseName(it.name) + '-compressed.pdf' });
+  const level = o.level === 'light' ? 'lossless' : (o.level || 'quality');
+  if (level === 'lossless') {
     const src = await loadPdfLib(it.file);
-    src.setTitle(src.getTitle() || '');
     const bytes = await src.save({ useObjectStreams: true });
-    if (bytes.length >= orig) return [{ blob: it.file, name: it.name, note: 'This PDF is already structurally optimised. Try the “Strong” level for a bigger reduction.' }];
-    return [{ blob: new Blob([bytes], { type: 'application/pdf' }), name: baseName(it.name) + '-compressed.pdf' }];
+    if (bytes.length >= orig * 0.98) return [{ blob: it.file, name: it.name, note: 'This PDF is already tidy. Pick “High quality” to also optimise the images inside it.' }];
+    ctx.note('Lossless: nothing about how the document looks was changed.');
+    return [keep(bytes)];
   }
-  const pdf = await openPdf(it.file); const n = pdf.numPages;
-  const target = (+o.targetMB || 0) * 1048576;
-  const lv = { recommended: [[1.7, .7]], strong: [[1.4, .55]], extreme: [[1.1, .4]] };
-  const attempts = target ? [[2, .8], [1.7, .7], [1.5, .6], [1.3, .5], [1.1, .42], [.9, .35], [.7, .3], [.55, .25]] : [lv[o.level] ? lv[o.level][0] : lv.recommended[0]];
-  let best = null;
-  for (let a = 0; a < attempts.length; a++) {
-    const [sc, q] = attempts[a];
-    const d = await window.PDFLib.PDFDocument.create();
-    for (let p = 1; p <= n; p++) {
-      ctx.progress((a + (p - 1) / n) / attempts.length);
-      const pg = await pdf.getPage(p), base = pg.getViewport({ scale: 1 });
-      const c = await renderPage(pdf, p, sc, '#fff');
-      const b = await toBlob(c, 'image/jpeg', q);
-      const img = await d.embedJpg(new Uint8Array(await b.arrayBuffer()));
-      d.addPage([base.width, base.height]).drawImage(img, { x: 0, y: 0, width: base.width, height: base.height });
-      c.width = c.height = 0;
-      await tick();
+  let best = null, info = null;
+  const order = target ? ['quality', 'balanced', 'small', { dpi: 90, q: .5 }, { dpi: 72, q: .42 }] : [level === 'extreme' ? 'small' : level];
+  if (level !== 'extreme' || target) {
+    for (let i = 0; i < order.length; i++) {
+      const prof = typeof order[i] === 'string' ? PDF_PROFILES[order[i]] : order[i];
+      const r = await pdfRecompressImages(it.file, prof, ctx, i / order.length, 1 / order.length);
+      if (!best || r.bytes.length < best.length) { best = r.bytes; info = r; }
+      if (!target || r.bytes.length <= target) break;
     }
-    const bytes = await d.save();
-    if (!best || bytes.length < best.length) best = bytes;
-    if (!target || bytes.length <= target) break;
   }
-  if (best.length >= orig) return [{ blob: it.file, name: it.name, note: 'This PDF is already small — compressing it further would make it bigger, so the original was kept.' }];
-  const res = { blob: new Blob([best], { type: 'application/pdf' }), name: baseName(it.name) + '-compressed.pdf' };
-  if (target && best.length > target) res.note = `Reached ${fmtBytes(best.length)}, which is the smallest this file gets without making pages unreadable.`;
-  else ctx.note('Pages were re-rendered as images to shrink the file, so text in the result is no longer selectable.');
+  const stillOver = target ? (!best || best.length > target) : level === 'extreme';
+  if (stillOver) {
+    // last resort: turn pages into images (text is no longer selectable and quality drops)
+    const pdf = await openPdf(it.file); const n = pdf.numPages;
+    const attempts = target ? [[2, .8], [1.7, .7], [1.4, .6], [1.1, .5], [.9, .4], [.7, .3], [.5, .25]] : [[1.4, .6]];
+    let rb = null;
+    for (let a = 0; a < attempts.length; a++) {
+      const [sc, q] = attempts[a];
+      const d = await window.PDFLib.PDFDocument.create();
+      for (let p = 1; p <= n; p++) {
+        ctx.progress((a + (p - 1) / n) / attempts.length);
+        const pg = await pdf.getPage(p), base = pg.getViewport({ scale: 1 });
+        const c = await renderPage(pdf, p, sc, '#fff');
+        const b = await toBlob(c, 'image/jpeg', q);
+        const img = await d.embedJpg(new Uint8Array(await b.arrayBuffer()));
+        d.addPage([base.width, base.height]).drawImage(img, { x: 0, y: 0, width: base.width, height: base.height });
+        c.width = c.height = 0; await tick();
+      }
+      const bytes = await d.save();
+      if (!rb || bytes.length < rb.length) rb = bytes;
+      if (!target || bytes.length <= target) break;
+    }
+    if (rb && (!best || rb.length < best.length)) {
+      best = rb; info = null;
+      ctx.note('To reach this size the pages had to be turned into images, so text is no longer selectable and quality is lower. A bigger limit keeps the original quality.');
+    }
+  }
+  if (!best || best.length >= orig) return [{ blob: it.file, name: it.name, note: 'This PDF is already efficient. Compressing it further would lower the quality, so the original was kept.' }];
+  const res = keep(best);
+  if (info) ctx.note(`Text, fonts and vector graphics were left untouched. ${info.changed} of ${info.total} images were optimised.`);
+  if (target && best.length > target) res.note = `Could not reach ${fmtBytes(target)}: the smallest result is ${fmtBytes(best.length)}. Try splitting the PDF or removing pages.`;
+  else if (target) ctx.note(`Result: ${fmtBytes(best.length)} (limit ${fmtBytes(target)}).`);
   return [res];
 };
 H.pdf2txt = async (it, o, ctx) => {
@@ -960,6 +1170,7 @@ function initConverter(root) {
     else setStatus('', '');
     renderResults(notes, errors);
     clearB.hidden = false;
+    if (results.length && window.chTrack) window.chTrack('tool_used', { tool: cfg.slug });
   }
 
   function renderResults(notes, errors) {
@@ -1009,10 +1220,23 @@ function initConverter(root) {
 /* ---------- site chrome ---------- */
 function initChrome() {
   const tb = $('#theme');
+  const SUN = '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/>';
+  const MOON = '<path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z"/>';
+  const effTheme = () => D.documentElement.dataset.theme || (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  const paintTheme = () => {
+    if (!tb) return;
+    const dark = effTheme() === 'dark', svg = $('svg', tb);
+    if (svg) svg.innerHTML = dark ? SUN : MOON;
+    tb.setAttribute('aria-label', dark ? 'Switch to light mode' : 'Switch to dark mode');
+    tb.title = dark ? 'Switch to light mode' : 'Switch to dark mode';
+  };
+  paintTheme();
+  if (window.matchMedia) { try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', paintTheme); } catch (_) { /* old browser */ } }
   if (tb) tb.addEventListener('click', () => {
-    const cur = D.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    const cur = effTheme() === 'dark' ? 'light' : 'dark';
     D.documentElement.dataset.theme = cur;
     try { localStorage.setItem('ch-theme', cur); } catch (_) { /* ignore */ }
+    paintTheme();
   });
   const menu = $('#menu-btn'), nav = $('#site-nav');
   if (menu) menu.addEventListener('click', () => { const o = nav.classList.toggle('open'); menu.setAttribute('aria-expanded', o); });
@@ -1039,9 +1263,10 @@ function initChrome() {
   }));
 }
 
+window.CH = { loadImage, drawCanvas, fmtBytes, esc, jpegFit, jpegSetDpi, jpegPad, baseName, toBlob, encodeCanvas, extOf };
 D.addEventListener('DOMContentLoaded', () => {
   initChrome();
   const root = $('#converter');
-  if (root && $('#tool-config')) initConverter(root);
+  if (root && $('#tool-config') && JSON.parse($('#tool-config').textContent).engine !== 'studio') initConverter(root);
 });
 })();
