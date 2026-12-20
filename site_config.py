@@ -14,7 +14,7 @@ import os
 
 GA_ID = os.environ.get('GA_ID', '')
 ADSENSE_ID = os.environ.get('ADSENSE_ID', '')
-FEEDBACK_KEY = os.environ.get('FEEDBACK_KEY', '')
+FEEDBACK_KEY = os.environ.get('FEEDBACK_KEY', 'a51a143f-74fb-4ebf-ba5b-c5c84df1cd2e')
 
 # Turn the "Application photos & documents" section (exact-KB image, photo/signature resizer,
 # 12 requirement pages) on or off. It is built but switched off for now.
