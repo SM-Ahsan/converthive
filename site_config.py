@@ -12,7 +12,7 @@ FEEDBACK_KEY   Web3Forms access key (free). Go to web3forms.com, enter the email
 """
 import os
 
-GA_ID = os.environ.get('GA_ID', 'GTM-WF3DZTGR')
+GA_ID = os.environ.get('GA_ID', 'G-SGQYN75JK6')
 ADSENSE_ID = os.environ.get('ADSENSE_ID', 'ca-pub-1704446534061162')
 FEEDBACK_KEY = os.environ.get('FEEDBACK_KEY', 'a51a143f-74fb-4ebf-ba5b-c5c84df1cd2e')
 
