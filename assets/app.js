@@ -670,10 +670,10 @@ async function pdfImageBitmap(o, cx, W) {
   const N = s => PDFName.of(s), R = v => (v instanceof PDFRef ? cx.lookup(v) : v);
   const nm = v => (v && v.toString) ? v.toString() : '';
   const d = o.dict, g = n => d.get(N(n));
-  if (g('ImageMask') instanceof PDFBool && g('ImageMask').asBoolean()) return null;
-  if (g('Mask') || g('Decode')) return null;
+  if (g('ImageMask') instanceof PDFBool && g('ImageMask').asBoolean()) return { skip: 'bw' };
+  if (g('Mask') || g('Decode')) return { skip: 'masked' };
   const w = g('Width') && g('Width').asNumber(), h = g('Height') && g('Height').asNumber();
-  if (!w || !h) return null;
+  if (!w || !h) return { skip: 'other' };
   let bpc = g('BitsPerComponent') ? g('BitsPerComponent').asNumber() : 8;
   const cs = R(g('ColorSpace'));
   const baseN = c => {
@@ -690,9 +690,9 @@ async function pdfImageBitmap(o, cx, W) {
   if (cs instanceof PDFArray && nm(R(cs.get(0))) === '/Indexed') {
     pn = baseN(cs.get(1)); const lk = R(cs.get(3));
     pal = lk && (lk.asBytes ? lk.asBytes() : (lk.dict && !lk.dict.get(N('Filter')) ? lk.getContents() : null));
-    if (!pn || !pal || ![1, 2, 4, 8].includes(bpc)) return null;
+    if (!pn || !pal || ![1, 2, 4, 8].includes(bpc)) return { skip: 'colour' };
     colors = 1;
-  } else { colors = baseN(cs); if (!colors || bpc !== 8) return null; }
+  } else { colors = baseN(cs); if (!colors || bpc !== 8) return { skip: bpc === 1 ? 'bw' : 'colour' }; }
   let f = R(g('Filter'));
   const fl = f instanceof PDFArray ? f.asArray().map(x => nm(R(x))) : [nm(f)];
   const pa = R(g('DecodeParms')); const parms = pa instanceof PDFArray ? pa.asArray().map(R) : [pa];
@@ -703,20 +703,20 @@ async function pdfImageBitmap(o, cx, W) {
     else if (x === '/ASCIIHexDecode' || x === '/AHx') data = ahx(data);
     else if (x === '/FlateDecode' || x === '/Fl') { data = await inflateBytes(data); if (k === fl.length - 1) { kind = 'raw'; pr = parms[k]; } }
     else if ((x === '/DCTDecode' || x === '/DCT') && k === fl.length - 1) kind = 'dct';
-    else return null;
+    else return { skip: /CCITT|JBIG2|CCF/.test(x) ? 'bw' : /JPX/.test(x) ? 'jpx' : 'other' };
   }
   if (kind === 'dct') {
-    if (pal) return null;
+    if (pal) return { skip: 'colour' };
     return { bmp: await createImageBitmap(new Blob([data], { type: 'image/jpeg' })), w, h };
   }
-  if (kind !== 'raw') return null;
+  if (kind !== 'raw') return { skip: 'other' };
   const pv = (k, dflt) => (pr instanceof PDFDict && pr.get(N(k)) ? pr.get(N(k)).asNumber() : dflt);
   const pred = pv('Predictor', 1);
-  if (pred !== 1 && pred < 10) return null;
+  if (pred !== 1 && pred < 10) return { skip: 'other' };
   const rowLen = Math.ceil(w * colors * bpc / 8), bpp = Math.max(1, Math.ceil(colors * bpc / 8));
-  if (pred >= 10 && (pv('Columns', w) !== w || pv('Colors', colors) !== colors || pv('BitsPerComponent', bpc) !== bpc)) return null;
+  if (pred >= 10 && (pv('Columns', w) !== w || pv('Colors', colors) !== colors || pv('BitsPerComponent', bpc) !== bpc)) return { skip: 'other' };
   let px = unPredict(data, rowLen, bpp, pred);
-  if (px.length < rowLen * h) return null;
+  if (px.length < rowLen * h) return { skip: 'other' };
   const id = new ImageData(w, h), out = id.data;
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
@@ -758,18 +758,17 @@ async function pdfRecompressImages(file, prof, ctx, pctBase, pctSpan) {
   for (const pg of doc.getPages()) { const { width, height } = pg.getSize(); walk(pg.node.Resources(), Math.max(width, height)); }
   const refs = [];
   cx.enumerateIndirectObjects().forEach(([ref, o]) => { if (o && o.dict && nm(o.dict.get(N('Subtype'))) === '/Image') refs.push([ref, o]); });
-  let done = 0, changed = 0, saved = 0;
+  let done = 0, changed = 0, saved = 0; const skips = {};
+  const sk = k => { skips[k] = (skips[k] || 0) + 1; };
   for (const [ref, o] of refs) {
     ctx.progress(pctBase + pctSpan * (done++ / Math.max(1, refs.length)));
     try {
       const d = o.dict, g = n => d.get(N(n));
       if (!(o instanceof PDFRawStream)) { console.warn('not raw stream', o && o.constructor && o.constructor.name); continue; }
-      if (g('ImageMask') instanceof PDFBool && g('ImageMask').asBoolean()) continue;
-      if (g('Mask') || g('Decode')) continue;
       const raw = o.getContents();
-      if (raw.length < 12 * 1024) continue; // tiny images are not worth touching
+      if (raw.length < 12 * 1024) { sk('small'); continue; } // tiny images are not worth touching
       const dec = await pdfImageBitmap(o, cx, window.PDFLib);
-      if (!dec) continue;
+      if (dec.skip) { sk(dec.skip); continue; }
       const src = dec.bmp, w = dec.w, h = dec.h;
       const longPts = limits.get(ref.toString());
       const cap = longPts ? (longPts / 72) * prof.dpi : Infinity;
@@ -778,21 +777,27 @@ async function pdfRecompressImages(file, prof, ctx, pctBase, pctSpan) {
       const c = document.createElement('canvas'); c.width = nw; c.height = nh;
       const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, nw, nh); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, nw, nh);
       if (src.close) src.close();
-      const blob = await toBlob(c, 'image/jpeg', prof.q); c.width = c.height = 0;
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      if (bytes.length > raw.length * 0.85) continue; // not clearly smaller: keep the original untouched
+      let q = prof.q, bytes;
+      for (let tries = 0; tries < 3; tries++) {
+        const blob = await toBlob(c, 'image/jpeg', q);
+        bytes = new Uint8Array(await blob.arrayBuffer());
+        if (bytes.length <= raw.length * 0.85 || q <= 0.5) break;
+        q = Math.max(0.5, q - 0.14);
+      }
+      c.width = c.height = 0;
+      if (bytes.length > raw.length * 0.85) { sk('bigger'); continue; } // not clearly smaller: keep the original untouched
       const nd = cx.obj({ Type: 'XObject', Subtype: 'Image', Width: nw, Height: nh, ColorSpace: 'DeviceRGB', BitsPerComponent: 8, Filter: 'DCTDecode', Length: bytes.length });
       const sm = g('SMask'); if (sm) nd.set(N('SMask'), sm);
       cx.assign(ref, PDFRawStream.of(nd, bytes));
       changed++; saved += raw.length - bytes.length;
       await tick();
-    } catch (err) { console.warn('PDF image skipped:', err && err.message); }
+    } catch (err) { sk('error'); console.warn('PDF image skipped:', err && err.message); }
   }
   const out = await doc.save({ useObjectStreams: true, updateFieldAppearances: false });
-  return { bytes: out, changed, total: refs.length, saved };
+  return { bytes: out, changed, total: refs.length, saved, skips };
 }
 const PDF_PROFILES = {
-  quality: { dpi: 220, q: .86 }, balanced: { dpi: 150, q: .76 }, small: { dpi: 120, q: .66 }, extreme: { dpi: 96, q: .52 }
+  quality: { dpi: 220, q: .86 }, balanced: { dpi: 150, q: .76 }, small: { dpi: 120, q: .66 }, extreme: { dpi: 96, q: .52 }, tiny: { dpi: 84, q: .45 }
 };
 /* The compressor never turns pages into pictures: text, fonts and vector graphics are kept exactly as they are. */
 H.pdfcompress = async (it, o, ctx) => {
@@ -805,21 +810,32 @@ H.pdfcompress = async (it, o, ctx) => {
   if (level === 'lossless') {
     const src = await loadPdfLib(it.file);
     const bytes = await src.save({ useObjectStreams: true });
-    if (bytes.length >= orig * 0.98) return [{ blob: it.file, name: it.name, note: 'This PDF is already tidy. Pick “High quality” to also optimise the images inside it.' }];
+    if (bytes.length >= orig * 0.98) return [{ blob: it.file, name: it.name, note: 'This PDF is already tidy. Pick “Recommended” to also optimise the images inside it.' }];
     ctx.note('Lossless: nothing about how the document looks was changed.');
     return [out(bytes)];
   }
-  const order = target ? ['quality', 'balanced', 'small', 'extreme'] : [level];
+  const need = target ? target / orig : 1;
+  const order = target ? ['quality', 'balanced', 'small', 'extreme', 'tiny'].slice(need < 0.03 ? 2 : 0) : (level === 'quality' ? ['quality', 'balanced', 'small'] : [level]);
   let best = null, info = null;
   for (let i = 0; i < order.length; i++) {
     const r = await pdfRecompressImages(it.file, PDF_PROFILES[order[i]] || PDF_PROFILES.quality, ctx, i / order.length, 1 / order.length);
     if (!info) info = r;
     if (!best || r.bytes.length < best.length) { best = r.bytes; info = r; }
-    if (!r.changed) break; // nothing to optimise: stronger settings would not help
-    if (!target || r.bytes.length <= target) break;
+    if (!r.changed && !Object.keys(r.skips).some(k => k === 'bigger')) break; // nothing optimisable at any strength
+    if (target ? r.bytes.length <= target : r.bytes.length <= orig * 0.85) break;
   }
   if (!info.total) return [{ blob: it.file, name: it.name, note: 'This PDF has no embedded pictures, only text and vector graphics, so it is already as small as it can be without changing how it looks.' }];
-  if (!info.changed || !best || best.length >= orig * 0.97) return [{ blob: it.file, name: it.name, note: 'The images inside this PDF are already well compressed (or are black-and-white scans), so the original was kept rather than make it look worse.' }];
+  if (!info.changed || !best || best.length >= orig * 0.97) {
+    const s = info.skips || {}, why = [];
+    if (s.bw) why.push(`${s.bw} black-and-white scan images (already tiny, cannot be re-compressed here)`);
+    if (s.jpx) why.push(`${s.jpx} JPEG 2000 images`);
+    if (s.colour) why.push(`${s.colour} images in a colour format (e.g. CMYK) this tool leaves alone`);
+    if (s.masked) why.push(`${s.masked} images with transparency masks`);
+    if (s.bigger) why.push(`${s.bigger} images that were already compressed harder than the target`);
+    if (s.small) why.push(`${s.small} very small images`);
+    if (s.error || s.other) why.push(`${(s.error || 0) + (s.other || 0)} images in other formats`);
+    return [{ blob: it.file, name: it.name, note: `Nothing could be reduced without hurting quality, so the original was kept. Found ${info.total} images: ${why.join('; ') || 'none could be optimised'}.` }];
+  }
   const res = out(best);
   ctx.note(`Pages were not converted to pictures: text, fonts and vector graphics are untouched. ${info.changed} of ${info.total} images were optimised.`);
   if (target && best.length > target) res.note = `Reached ${fmtBytes(best.length)}, but not your ${fmtBytes(target)} limit. Going lower would make the pages unreadable, so we stopped here. Try splitting the PDF into two files.`;
