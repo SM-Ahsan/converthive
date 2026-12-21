@@ -36,7 +36,7 @@ Rename the brand? Change `SITE` at the top of `build.py` (and the logo text in t
 | **SEO** | One fast, static, crawlable page per tool at a short URL (`/heic-to-jpg/`), unique title and meta description, canonical URLs, Open Graph/Twitter cards, `sitemap.xml`, `robots.txt`, category hub pages, breadcrumbs, heavy internal linking, 5 long-tail guides, 404 page, no render-blocking third-party scripts |
 | **Keywords** | Pages are built around phrases people really type: *heic to jpg*, *compress image to 100kb*, *merge pdf no watermark*, *mp4 to mp3*, *csv to json*, *compress pdf to 2mb*, plus "problem" entry points on the home page |
 | **AEO** (answer engines / featured snippets / voice) | A direct 1–2 sentence answer at the top of each page, numbered how-to steps, question-style FAQs with direct answers, comparison tables, `speakable` markup |
-| **GEO** (AI search / LLMs) | `llms.txt`, explicit allow rules for GPTBot, ClaudeBot, PerplexityBot, Google-Extended etc., clear factual statements ("files never leave your device"), honest limitations, an honest CloudConvert comparison page, consistent entity data (Organization, WebSite, WebApplication, FAQPage, HowTo, Article, BreadcrumbList JSON-LD) |
+| **GEO** (AI search / LLMs) | `llms.txt`, explicit allow rules for GPTBot, ClaudeBot, PerplexityBot, Google-Extended etc., clear factual statements ("files never leave your device"), honest limitations, an honest  comparison page, consistent entity data (Organization, WebSite, WebApplication, FAQPage, HowTo, Article, BreadcrumbList JSON-LD) |
 | **Core Web Vitals** | No frameworks, ~15 KB CSS, deferred JS, conversion libraries loaded only when a tool needs them |
 
 ## Honest launch checklist (this is what actually moves rankings)

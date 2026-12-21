@@ -30,10 +30,10 @@ GUIDES = [
 <h2>Why is my PDF so big?</h2>
 <p>Almost always because of images. A scanned page at 300 DPI can be several megabytes by itself, while a text-only PDF page is a few kilobytes. If your PDF is a scan or full of photos, compression helps a lot. If it is mostly text, there is little to gain.</p>
 <h2>Step by step</h2>
-<ol class="steps"><li><div><b>Pick the right tool</b>Use “Compress PDF” for a general reduction, or “Compress PDF to 1MB / 2MB” when you have a hard limit.</div></li><li><div><b>Choose a level</b>The default “High quality” level keeps text and graphics exactly as they are and only re-compresses the photos and scans inside. “Smallest file” turns pages into images for the biggest savings but looks softer.</div></li><li><div><b>Check the result</b>Zoom in on the output. If it is not small enough, try “Balanced”, or split the PDF into two parts instead of lowering quality.</div></li></ol>
+<ol class="steps"><li><div><b>Pick the right tool</b>Use “Compress PDF” for a general reduction, or “Compress PDF to 1MB / 2MB” when you have a hard limit.</div></li><li><div><b>Choose a level</b>The default “High quality” level keeps text and graphics exactly as they are and only re-compresses the photos and scans inside. “Smallest file” compresses the images harder but text always stays sharp.</div></li><li><div><b>Check the result</b>Zoom in on the output. If it is not small enough, try “Balanced”, or split the PDF into two parts instead of lowering quality.</div></li></ol>
 <h2>Other ways to shrink a PDF</h2>
 <ul><li>Delete pages you do not need</li><li>Re-scan at 150 DPI instead of 300</li><li>Split a large PDF and send in two emails</li></ul>
-<p>One honest caveat: strong compression turns pages into images, so text can no longer be selected or searched. Keep the original if you need that.</p>''',
+<p>One honest caveat: the strongest settings compress the photos inside harder, so images can look a little softer. Text stays sharp and searchable. Keep the original file as a backup.</p>''',
   faq=[('Is it safe to compress confidential PDFs here?', 'Yes. The file is processed in your browser and never uploaded.'),
        ('Why did my PDF get bigger?', 'Text-based PDFs are already compact and there is little to optimise. The tool keeps your original if the result would not be smaller.')]),
  dict(slug='webp-vs-jpg-vs-png',

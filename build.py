@@ -220,7 +220,7 @@ def footer(studio=False, extra=''):
 {app_col}<div><h4>Images</h4><ul>{li(pop)}</ul></div>
 <div><h4>PDF</h4><ul>{li(pdf)}</ul></div>
 <div><h4>Data &amp; audio</h4><ul>{li(dat)}</ul></div>
-<div><h4>{SITE}</h4><ul><li><a href="{href('about')}">About</a></li><li><a href="{href('privacy')}">Privacy policy</a></li><li><a href="{href('terms')}">Terms of use</a></li><li><button type="button" class="linklike" data-cookie-settings>Cookie settings</button></li><li><a href="{href('feedback')}">Feedback</a></li><li><a href="{href('cloudconvert-alternative')}">CloudConvert alternative</a></li><li><a href="{href('guides')}">Guides</a></li><li><a href="{href('all-tools')}">All tools</a></li>{contact_li}<li><a href="{BASE}/sitemap.xml">Sitemap</a></li></ul></div>
+<div><h4>{SITE}</h4><ul><li><a href="{href('about')}">About</a></li><li><a href="{href('privacy')}">Privacy policy</a></li><li><a href="{href('terms')}">Terms of use</a></li><li><button type="button" class="linklike" data-cookie-settings>Cookie settings</button></li><li><a href="{href('feedback')}">Feedback</a></li><li><a href="{href('guides')}">Guides</a></li><li><a href="{href('all-tools')}">All tools</a></li>{contact_li}<li><a href="{BASE}/sitemap.xml">Sitemap</a></li></ul></div>
 </div>
 <div class="copy"><span>© 2026 {SITE}. Free forever, private by design.</span><span>All {len(TOOLS)} tools run locally in your browser.</span></div>
 </div></footer>
@@ -503,7 +503,6 @@ HOME_FAQ = [
  ("What is ConvertHive?", "ConvertHive is a free online file converter and toolbox with more than 70 tools for images, PDFs, documents, spreadsheets and data, audio and video. Unlike most converters, every tool runs inside your browser, so your files are never uploaded to a server."),
  ("Is ConvertHive really free?", "Yes. There is no account, no watermark, no daily limit and no paid tier. Because conversions run on your own device, there are no per-file server costs to pass on."),
  ("Are my files safe and private?", "Your files never leave your device. The converter code is downloaded to your browser and processes the file locally. You can confirm in your browser’s Network tab that no file is sent anywhere."),
- ("Is ConvertHive a CloudConvert alternative?", "For common everyday conversions, yes: images, PDFs, spreadsheets, JSON, audio and more. If you need server-side formats such as video transcoding, e-books, CAD files, OCR or an API, a service like CloudConvert is the better fit. See our honest comparison page."),
  ("What file types can I convert?", "Popular conversions include HEIC to JPG, PNG to JPG, WebP to PNG, JPG to PDF, PDF to JPG, merge and split PDF, compress PDF and images, CSV to JSON, JSON to Excel, MP4 to MP3 and WAV to MP3, plus utilities like ZIP, QR codes and Base64."),
  ("Does it work on my phone?", "Yes. It works in modern mobile browsers on iPhone and Android. For very large files or big batches, a desktop or laptop is faster because it has more memory."),
 ]
@@ -555,7 +554,7 @@ def home_page():
 {apply_band}
 <section><div class="wrap"><h2>Fix the problem you’re actually having</h2><p class="sub">Most people do not search for a format. They search for a fix. Start from the problem.</p><div class="grid">{fixes}</div></div></section>
 <section><div class="wrap"><h2>Why people switch to {SITE}</h2><p class="sub">Most converters upload your file to a server, make you wait, cap you at a handful of conversions a day and nag you to upgrade. We took a different approach.</p>{pillars}</div></section>
-<section><div class="narrow prose"><h2>Frequently asked questions</h2>{faq_html(HOME_FAQ)}<p style="margin-top:1.2rem">Looking for a comparison? Read our honest <a href="{href('cloudconvert-alternative')}">CloudConvert alternative</a> guide.</p></div></section>
+<section><div class="narrow prose"><h2>Frequently asked questions</h2>{faq_html(HOME_FAQ)}</div></section>
 </main>{footer()}'''
     return path, head(title, desc, path, ld) + '\n' + body
 
@@ -679,32 +678,6 @@ def feedback_page():
     return simple_page('feedback', f'Send Feedback | {SITE}', f'Report a bug, request a tool or share an idea. Send feedback to the {SITE} team; your files are never uploaded.', 'Send <em>feedback</em>', inner, 'Feedback',
                        answer='Tell us what to fix or add next. We read every message and reply when you leave an email address.', scripts=f'<script src="{BASE}/assets/feedback.js?v={asset_v("feedback.js")}" defer></script>\n')
 
-def alt_page():
-    rows = [
-     ('Where files are processed', 'In your browser, on your device', 'Uploaded to the provider’s servers'),
-     ('Account needed', 'No', 'Optional for the free tier; required for higher limits'),
-     ('Free usage', 'No quota, no watermark', 'Limited free tier; paid plans or credits for more'),
-     ('Speed on small files', 'Instant, with no upload or download wait', 'Depends on upload and queue time'),
-     ('Works offline after page load', 'Yes', 'No'),
-     ('Format breadth', f'Focused on the most-requested conversions ({len(TOOLS)} tools)', 'Very broad (200+ formats incl. video, e-books, CAD)'),
-     ('Heavy jobs (video, OCR, exact DOCX→PDF layout)', 'Not supported', 'Supported'),
-     ('API / automation', 'Not offered', 'Offered'),
-     ('Extra tools like page numbers, EXIF removal, QR, target-size compression', 'Built in', 'Mostly conversion-focused'),
-    ]
-    tbl = '<table class="cmp"><thead><tr><th></th><th>' + SITE + '</th><th>Server-based converters like CloudConvert</th></tr></thead><tbody>' + ''.join(f'<tr><td><strong>{e(a)}</strong></td><td>{e(b)}</td><td>{e(c)}</td></tr>' for a, b, c in rows) + '</tbody></table>'
-    fs = [("Is ConvertHive a free alternative to CloudConvert?", "For common conversions such as images, PDFs, spreadsheets, JSON and audio, yes: it is free with no account or daily quota, and files stay on your device. For specialist formats and automation, CloudConvert remains the more capable option."),
-          ("Which is more private, ConvertHive or CloudConvert?", "ConvertHive never uploads your files, because conversion happens in your browser. Server-based converters must receive your file to process it, even if they delete it afterwards."),
-          ("When should I use CloudConvert instead?", "Use a server-based service when you need video transcoding, e-book or CAD conversion, OCR, exact layout-preserving DOCX to PDF conversion, or API access.")]
-    inner = f'''<p>CloudConvert is a capable, well-known service, and for some jobs it is the right choice. But if you just need to turn a HEIC into a JPG, merge two PDFs or shrink an image for a form, uploading your file to a remote server is slower, less private and usually comes with limits. Here is an honest side-by-side.</p>
-<h2>Side-by-side comparison</h2>{tbl}
-<h2>Choose {SITE} when…</h2><ul><li>Your file is sensitive (contracts, IDs, medical or financial documents)</li><li>You want results instantly with no sign-up and no daily limit</li><li>You need a small, practical tool such as compress to 100 KB, page numbers or EXIF removal</li></ul>
-<h2>Choose a server-based converter when…</h2><ul><li>You need to convert video files, e-books or CAD drawings</li><li>You need OCR or perfect layout from DOCX/PDF conversions</li><li>You want to automate conversions via an API</li></ul>
-<h2>Popular tools to try</h2><div class="tags">{''.join(f'<a href="{href(s)}">{e(tool_name(BY[s]))}</a>' for s in ['heic-to-jpg', 'png-to-jpg', 'webp-to-png', 'merge-pdf', 'compress-pdf', 'jpg-to-pdf', 'csv-to-json', 'mp4-to-mp3'])}</div>
-<h2>FAQ</h2>{faq_html(fs)}
-<p style="font-size:.85rem;color:var(--muted)">{SITE} is an independent project and is not affiliated with CloudConvert. Product details may change; check each provider’s website for current information.</p>'''
-    return simple_page('cloudconvert-alternative', f'Free CloudConvert Alternative (No Upload) | {SITE}', f'Looking for a CloudConvert alternative? Compare {SITE}: free, no sign-up, files never uploaded. Plus when a server-based converter is the better choice.', 'A free <em>CloudConvert alternative</em> that never uploads your files', inner, 'CloudConvert alternative',
-                       extra_ld=[ld_faq(fs, 'cloudconvert-alternative')], answer=f'{SITE} is a free, private alternative for everyday conversions, and we are upfront about where a server-based tool like CloudConvert is still the better choice.')
-
 def guides_index():
     cards = ''.join(f'<a class="card" href="{href("guides/" + g["slug"])}"><span class="chips"><span class="chip">Guide</span></span><h3>{e(g["title"])}</h3><p>{e(g["desc"])}</p></a>' for g in GUIDES)
     inner = f'<div class="grid" style="margin-top:1rem">{cards}</div>'
@@ -753,7 +726,7 @@ def main():
     for k in CATS: pages.append(cat_page(k))
     for r in REQS: pages.append(req_page(r))
     if ENABLE_APPLY: GUIDES.append(cheatsheet_guide())
-    pages += [all_tools_page(), about_page(), privacy_page(), terms_page(), feedback_page(), alt_page(), guides_index()]
+    pages += [all_tools_page(), about_page(), privacy_page(), terms_page(), feedback_page(), guides_index()]
     for g in GUIDES: pages.append(guide_page(g))
     urls = []
     for path, html in pages:
@@ -786,7 +759,7 @@ def main():
         L += [f'- [{t["h1"]}]({absurl(t["slug"])}): {trim(first_sentence(why_of(t)), 140)}' for t in TOOLS if t['cat'] == k]
         L.append('')
     if REQS: L += ['## Official photo, signature and PDF requirement pages (each checked against the official source on ' + CHECKED + ')'] + [f'- [{r["name"]}]({absurl(r["slug"])}): {trim(r["summary"], 150)}' for r in REQS] + ['']
-    L += ['## Guides'] + [f'- [{g["title"]}]({absurl("guides/" + g["slug"])}): {g["desc"]}' for g in GUIDES] + ['', '## About', f'- [About]({absurl("about")})', f'- [Privacy]({absurl("privacy")})', f'- [Terms of use]({absurl("terms")})', f'- [CloudConvert alternative comparison]({absurl("cloudconvert-alternative")})', '']
+    L += ['## Guides'] + [f'- [{g["title"]}]({absurl("guides/" + g["slug"])}): {g["desc"]}' for g in GUIDES] + ['', '## About', f'- [About]({absurl("about")})', f'- [Privacy]({absurl("privacy")})', f'- [Terms of use]({absurl("terms")})', '']
     write('llms.txt', '\n'.join(L))
     print(f'Built {len(pages)+1} pages, {len(TOOLS)} tools -> {OUT}   (site url: {SITE_URL}, base path: "{BASE}")')
     # lint report
