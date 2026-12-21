@@ -665,6 +665,11 @@ function ahx(u8) {
   return out;
 }
 /* Decode one PDF image stream to an ImageBitmap, or return null if it is a kind we leave alone. */
+async function deflateBytes(u8) {
+  const cs = new CompressionStream('deflate');
+  const w = cs.writable.getWriter(); w.write(u8); w.close();
+  return new Uint8Array(await new Response(cs.readable).arrayBuffer());
+}
 async function pdfImageBitmap(o, cx, W) {
   const { PDFName, PDFDict, PDFArray, PDFRef, PDFBool } = W;
   const N = s => PDFName.of(s), R = v => (v instanceof PDFRef ? cx.lookup(v) : v);
@@ -672,17 +677,20 @@ async function pdfImageBitmap(o, cx, W) {
   const d = o.dict, g = n => d.get(N(n));
   if (g('ImageMask') instanceof PDFBool && g('ImageMask').asBoolean()) return { skip: 'bw' };
   const mk = R(g('Mask'));
-  let dropMask = false, invert = false;
+  let dropMask = false, invert = false, key = null;
+  const pal0 = (() => { const c0 = R(g('ColorSpace')); return c0 instanceof PDFArray && nm(R(c0.get(0))) === '/Indexed'; })();
   if (mk && !(mk.dict && mk.getContents)) { // colour-key mask: only safe to drop when it just hides near-white paper
     const kv = mk instanceof PDFArray ? mk.asArray().map(x => x.asNumber()) : [];
-    if (kv.length && kv.every((x, i) => i % 2 === 1 || x >= 225)) dropMask = true; else return { skip: 'maskkey' };
+    if (R(g('SMask'))) dropMask = true; // a soft mask takes precedence over a colour key
+    else if (kv.length && kv.every((x, i) => i % 2 === 1 || x >= 225)) dropMask = true;
+    else if (kv.length && !pal0) key = kv; else return { skip: 'maskkey' };
   }
   const dc = R(g('Decode'));
   if (dc instanceof PDFArray) {
     const v = dc.asArray().map(x => x.asNumber()), idx = !!(R(g('ColorSpace')) instanceof PDFArray && nm(R(R(g('ColorSpace')).get(0))) === '/Indexed');
     const ok = v.every((x, i) => i % 2 === 0 ? x === 0 : (idx ? x === (1 << (g('BitsPerComponent') ? g('BitsPerComponent').asNumber() : 8)) - 1 : x === 1));
     if (!ok) {
-      if (!idx && v.length && v.every((x, i) => i % 2 === 0 ? x === 1 : x === 0)) invert = true; // negative image: we flip the pixels instead
+      if (!idx && !key && v.length && v.every((x, i) => i % 2 === 0 ? x === 1 : x === 0)) invert = true; // negative image: we flip the pixels instead
       else return { skip: 'decode' };
     }
   }
@@ -721,7 +729,7 @@ async function pdfImageBitmap(o, cx, W) {
   }
   if (kind === 'dct') {
     if (pal) return { skip: 'colour' };
-    return { bmp: await createImageBitmap(new Blob([data], { type: 'image/jpeg' })), w, h, dropMask, invert };
+    return { bmp: await createImageBitmap(new Blob([data], { type: 'image/jpeg' })), w, h, dropMask, invert, key, colors };
   }
   if (kind !== 'raw') return { skip: 'other' };
   const pv = (k, dflt) => (pr instanceof PDFDict && pr.get(N(k)) ? pr.get(N(k)).asNumber() : dflt);
@@ -744,7 +752,7 @@ async function pdfImageBitmap(o, cx, W) {
       out[j] = r || 0; out[j + 1] = gg || 0; out[j + 2] = b || 0; out[j + 3] = 255;
     }
   }
-  return { bmp: await createImageBitmap(id), w, h, dropMask, invert };
+  return { bmp: await createImageBitmap(id), w, h, dropMask, invert, key, colors };
 }
 async function pdfRecompressImages(file, prof, ctx, pctBase, pctSpan) {
   const { PDFName, PDFDict, PDFArray, PDFRef, PDFRawStream, PDFNumber, PDFBool } = window.PDFLib;
@@ -788,6 +796,23 @@ async function pdfRecompressImages(file, prof, ctx, pctBase, pctSpan) {
       const cap = longPts ? (longPts / 72) * prof.dpi : Infinity;
       const sc = Math.min(1, cap / Math.max(w, h));
       const nw = Math.max(1, Math.round(w * sc)), nh = Math.max(1, Math.round(h * sc));
+      let alphaBytes = null;
+      if (dec.key && !dec.invert) {
+        const fc = document.createElement('canvas'); fc.width = w; fc.height = h;
+        const fx = fc.getContext('2d', { willReadFrequently: true }); fx.drawImage(src, 0, 0);
+        const fd = fx.getImageData(0, 0, w, h), p = fd.data, kv = dec.key, nc = dec.colors, q = new Uint8ClampedArray(p.length);
+        for (let i = 0; i < p.length; i += 4) {
+          let hit = true;
+          for (let k = 0; k < nc; k++) { const v = p[i + k]; if (v < kv[2 * k] || v > kv[2 * k + 1]) { hit = false; break; } }
+          const A = hit ? 0 : 255; q[i] = q[i + 1] = q[i + 2] = A; q[i + 3] = 255;
+        }
+        fx.putImageData(new ImageData(q, w, h), 0, 0);
+        const mc = document.createElement('canvas'); mc.width = nw; mc.height = nh;
+        const mx = mc.getContext('2d', { willReadFrequently: true }); mx.imageSmoothingQuality = 'high'; mx.drawImage(fc, 0, 0, nw, nh);
+        const md = mx.getImageData(0, 0, nw, nh).data; alphaBytes = new Uint8Array(nw * nh);
+        for (let i = 0; i < alphaBytes.length; i++) alphaBytes[i] = md[i * 4];
+        fc.width = fc.height = mc.width = mc.height = 0;
+      }
       const c = document.createElement('canvas'); c.width = nw; c.height = nh;
       const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, nw, nh); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, nw, nh);
       if (src.close) src.close();
@@ -803,7 +828,12 @@ async function pdfRecompressImages(file, prof, ctx, pctBase, pctSpan) {
       if (bytes.length > raw.length * 0.85) { sk('bigger'); continue; } // not clearly smaller: keep the original untouched
       const nd = cx.obj({ Type: 'XObject', Subtype: 'Image', Width: nw, Height: nh, ColorSpace: 'DeviceRGB', BitsPerComponent: 8, Filter: 'DCTDecode', Length: bytes.length });
       const sm = g('SMask'); if (sm) nd.set(N('SMask'), sm);
-      const mkk = g('Mask'); if (mkk && !dec.dropMask) nd.set(N('Mask'), mkk);
+      if (alphaBytes) {
+        const ab = await deflateBytes(alphaBytes);
+        const mref = cx.register(PDFRawStream.of(cx.obj({ Type: 'XObject', Subtype: 'Image', Width: nw, Height: nh, ColorSpace: 'DeviceGray', BitsPerComponent: 8, Filter: 'FlateDecode', Length: ab.length }), ab));
+        nd.set(N('SMask'), mref);
+      }
+      const mkk = g('Mask'); if (mkk && !dec.dropMask && !dec.key) nd.set(N('Mask'), mkk);
       cx.assign(ref, PDFRawStream.of(nd, bytes));
       changed++; saved += raw.length - bytes.length;
       await tick();
@@ -852,7 +882,7 @@ H.pdfcompress = async (it, o, ctx) => {
     if (s.bigger) why.push(`${s.bigger} images that were already compressed harder than the target`);
     if (s.small) why.push(`${s.small} very small images`);
     if (s.error || s.other) why.push(`${(s.error || 0) + (s.other || 0)} images in other formats`);
-    return [{ blob: it.file, name: it.name, note: `Nothing could be reduced without hurting quality, so the original was kept. Found ${info.total} images: ${why.join('; ') || 'none could be optimised'}. [engine 2026-12-21d]` }];
+    return [{ blob: it.file, name: it.name, note: `Nothing could be reduced without hurting quality, so the original was kept. Found ${info.total} images: ${why.join('; ') || 'none could be optimised'}. [engine 2026-12-21e]` }];
   }
   const res = out(best);
   ctx.note(`Pages were not converted to pictures: text, fonts and vector graphics are untouched. ${info.changed} of ${info.total} images were optimised.`);
