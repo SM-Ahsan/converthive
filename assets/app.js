@@ -672,16 +672,19 @@ async function pdfImageBitmap(o, cx, W) {
   const d = o.dict, g = n => d.get(N(n));
   if (g('ImageMask') instanceof PDFBool && g('ImageMask').asBoolean()) return { skip: 'bw' };
   const mk = R(g('Mask'));
-  let dropMask = false;
+  let dropMask = false, invert = false;
   if (mk && !(mk.dict && mk.getContents)) { // colour-key mask: only safe to drop when it just hides near-white paper
     const kv = mk instanceof PDFArray ? mk.asArray().map(x => x.asNumber()) : [];
-    if (kv.length && kv.every((x, i) => i % 2 === 1 || x >= 225)) dropMask = true; else return { skip: 'masked' };
+    if (kv.length && kv.every((x, i) => i % 2 === 1 || x >= 225)) dropMask = true; else return { skip: 'maskkey' };
   }
   const dc = R(g('Decode'));
   if (dc instanceof PDFArray) {
     const v = dc.asArray().map(x => x.asNumber()), idx = !!(R(g('ColorSpace')) instanceof PDFArray && nm(R(R(g('ColorSpace')).get(0))) === '/Indexed');
     const ok = v.every((x, i) => i % 2 === 0 ? x === 0 : (idx ? x === (1 << (g('BitsPerComponent') ? g('BitsPerComponent').asNumber() : 8)) - 1 : x === 1));
-    if (!ok) return { skip: 'masked' };
+    if (!ok) {
+      if (!idx && v.length && v.every((x, i) => i % 2 === 0 ? x === 1 : x === 0)) invert = true; // negative image: we flip the pixels instead
+      else return { skip: 'decode' };
+    }
   }
   const w = g('Width') && g('Width').asNumber(), h = g('Height') && g('Height').asNumber();
   if (!w || !h) return { skip: 'other' };
@@ -718,7 +721,7 @@ async function pdfImageBitmap(o, cx, W) {
   }
   if (kind === 'dct') {
     if (pal) return { skip: 'colour' };
-    return { bmp: await createImageBitmap(new Blob([data], { type: 'image/jpeg' })), w, h, dropMask };
+    return { bmp: await createImageBitmap(new Blob([data], { type: 'image/jpeg' })), w, h, dropMask, invert };
   }
   if (kind !== 'raw') return { skip: 'other' };
   const pv = (k, dflt) => (pr instanceof PDFDict && pr.get(N(k)) ? pr.get(N(k)).asNumber() : dflt);
@@ -741,7 +744,7 @@ async function pdfImageBitmap(o, cx, W) {
       out[j] = r || 0; out[j + 1] = gg || 0; out[j + 2] = b || 0; out[j + 3] = 255;
     }
   }
-  return { bmp: await createImageBitmap(id), w, h, dropMask };
+  return { bmp: await createImageBitmap(id), w, h, dropMask, invert };
 }
 async function pdfRecompressImages(file, prof, ctx, pctBase, pctSpan) {
   const { PDFName, PDFDict, PDFArray, PDFRef, PDFRawStream, PDFNumber, PDFBool } = window.PDFLib;
@@ -788,6 +791,7 @@ async function pdfRecompressImages(file, prof, ctx, pctBase, pctSpan) {
       const c = document.createElement('canvas'); c.width = nw; c.height = nh;
       const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, nw, nh); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, nw, nh);
       if (src.close) src.close();
+      if (dec.invert) { const im = x.getImageData(0, 0, nw, nh), p = im.data; for (let i = 0; i < p.length; i += 4) { p[i] = 255 - p[i]; p[i + 1] = 255 - p[i + 1]; p[i + 2] = 255 - p[i + 2]; } x.putImageData(im, 0, 0); }
       let q = prof.q, bytes;
       for (let tries = 0; tries < 3; tries++) {
         const blob = await toBlob(c, 'image/jpeg', q);
@@ -842,11 +846,13 @@ H.pdfcompress = async (it, o, ctx) => {
     if (s.bw) why.push(`${s.bw} black-and-white scan images (already tiny, cannot be re-compressed here)`);
     if (s.jpx) why.push(`${s.jpx} JPEG 2000 images`);
     if (s.colour) why.push(`${s.colour} images in a colour format (e.g. CMYK) this tool leaves alone`);
-    if (s.masked) why.push(`${s.masked} images with transparency masks`);
+    if (s.maskkey) why.push(`${s.maskkey} images with a colour-key transparency mask`);
+    if (s.decode) why.push(`${s.decode} images with an unusual colour-range setting`);
+    if (s.masked) why.push(`${s.masked} images with other masks`);
     if (s.bigger) why.push(`${s.bigger} images that were already compressed harder than the target`);
     if (s.small) why.push(`${s.small} very small images`);
     if (s.error || s.other) why.push(`${(s.error || 0) + (s.other || 0)} images in other formats`);
-    return [{ blob: it.file, name: it.name, note: `Nothing could be reduced without hurting quality, so the original was kept. Found ${info.total} images: ${why.join('; ') || 'none could be optimised'}.` }];
+    return [{ blob: it.file, name: it.name, note: `Nothing could be reduced without hurting quality, so the original was kept. Found ${info.total} images: ${why.join('; ') || 'none could be optimised'}. [engine 2026-12-21d]` }];
   }
   const res = out(best);
   ctx.note(`Pages were not converted to pictures: text, fonts and vector graphics are untouched. ${info.changed} of ${info.total} images were optimised.`);
