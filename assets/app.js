@@ -671,7 +671,18 @@ async function pdfImageBitmap(o, cx, W) {
   const nm = v => (v && v.toString) ? v.toString() : '';
   const d = o.dict, g = n => d.get(N(n));
   if (g('ImageMask') instanceof PDFBool && g('ImageMask').asBoolean()) return { skip: 'bw' };
-  if (g('Mask') || g('Decode')) return { skip: 'masked' };
+  const mk = R(g('Mask'));
+  let dropMask = false;
+  if (mk && !(mk.dict && mk.getContents)) { // colour-key mask: only safe to drop when it just hides near-white paper
+    const kv = mk instanceof PDFArray ? mk.asArray().map(x => x.asNumber()) : [];
+    if (kv.length && kv.every((x, i) => i % 2 === 1 || x >= 225)) dropMask = true; else return { skip: 'masked' };
+  }
+  const dc = R(g('Decode'));
+  if (dc instanceof PDFArray) {
+    const v = dc.asArray().map(x => x.asNumber()), idx = !!(R(g('ColorSpace')) instanceof PDFArray && nm(R(R(g('ColorSpace')).get(0))) === '/Indexed');
+    const ok = v.every((x, i) => i % 2 === 0 ? x === 0 : (idx ? x === (1 << (g('BitsPerComponent') ? g('BitsPerComponent').asNumber() : 8)) - 1 : x === 1));
+    if (!ok) return { skip: 'masked' };
+  }
   const w = g('Width') && g('Width').asNumber(), h = g('Height') && g('Height').asNumber();
   if (!w || !h) return { skip: 'other' };
   let bpc = g('BitsPerComponent') ? g('BitsPerComponent').asNumber() : 8;
@@ -707,7 +718,7 @@ async function pdfImageBitmap(o, cx, W) {
   }
   if (kind === 'dct') {
     if (pal) return { skip: 'colour' };
-    return { bmp: await createImageBitmap(new Blob([data], { type: 'image/jpeg' })), w, h };
+    return { bmp: await createImageBitmap(new Blob([data], { type: 'image/jpeg' })), w, h, dropMask };
   }
   if (kind !== 'raw') return { skip: 'other' };
   const pv = (k, dflt) => (pr instanceof PDFDict && pr.get(N(k)) ? pr.get(N(k)).asNumber() : dflt);
@@ -730,7 +741,7 @@ async function pdfImageBitmap(o, cx, W) {
       out[j] = r || 0; out[j + 1] = gg || 0; out[j + 2] = b || 0; out[j + 3] = 255;
     }
   }
-  return { bmp: await createImageBitmap(id), w, h };
+  return { bmp: await createImageBitmap(id), w, h, dropMask };
 }
 async function pdfRecompressImages(file, prof, ctx, pctBase, pctSpan) {
   const { PDFName, PDFDict, PDFArray, PDFRef, PDFRawStream, PDFNumber, PDFBool } = window.PDFLib;
@@ -788,6 +799,7 @@ async function pdfRecompressImages(file, prof, ctx, pctBase, pctSpan) {
       if (bytes.length > raw.length * 0.85) { sk('bigger'); continue; } // not clearly smaller: keep the original untouched
       const nd = cx.obj({ Type: 'XObject', Subtype: 'Image', Width: nw, Height: nh, ColorSpace: 'DeviceRGB', BitsPerComponent: 8, Filter: 'DCTDecode', Length: bytes.length });
       const sm = g('SMask'); if (sm) nd.set(N('SMask'), sm);
+      const mkk = g('Mask'); if (mkk && !dec.dropMask) nd.set(N('Mask'), mkk);
       cx.assign(ref, PDFRawStream.of(nd, bytes));
       changed++; saved += raw.length - bytes.length;
       await tick();
